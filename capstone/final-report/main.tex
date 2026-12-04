@@ -1,0 +1,195 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\input{figures.tex}
+
+\title{From Vision to Action: Four Interactive Skills on a Physical SO-101 Arm}
+\author{\IEEEauthorblockN{Qinzhen Ma}
+\IEEEauthorblockA{Master of Electrical and Computer Engineering\\
+Rice University, Houston, Texas\\
+ELEC 594 Capstone, Fall 2026}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This capstone asked whether a low-cost tabletop robot arm can respond to moving objects and hand gestures using live camera feedback, without training a new control policy. A physical SO-101 combined a wrist camera, a fixed camera, pretrained vision models, and a local joint-control service. Four skills shared this platform: following a ball, visually aligning and grasping it, closing the gripper in response to a pinch gesture, and moving to a predicted intercept point. The arm followed at about 10~cm, held the ball in four of four grasp replays, registered pinch readings of 4--34~mm, and reached eight of ten interception aim points. Approximately 0.2~s of response delay limited interception to slow rolls. The results demonstrate integration on physical hardware and identify timing and mechanical stability as priorities for further evaluation.
+\end{abstract}
+
+\section{Introduction}
+A robot that can replay a joint trajectory may still miss a target that moves between setup and execution. For a low-cost tabletop arm, even a small change in target location can matter near the jaws. A wrist-mounted camera can show this error where it matters, while a fixed view can observe motion over a larger portion of the table. This project asks whether those inexpensive views and existing vision models are sufficient to produce useful, observable responses on a physical SO-101 arm~\cite{so101}.
+
+Learning from demonstration is one approach to tabletop manipulation. Action Chunking Transformer (ACT), for example, predicts blocks of actions from observations and has been used for dexterous tasks on a low-cost platform~\cite{act}. An alternative is visual servoing, in which a controller updates motion from an image error as a camera supplies new measurements~\cite{servo}. Open-vocabulary object detection and promptable video segmentation supply target observations without collecting labels for each workspace~\cite{owl,sam}. Hand landmarks make a second kind of input available to the same arm~\cite{hands}. The final prototype combines these components with task-specific control rules. It uses pretrained perception and explicitly programmed skills, with an empirical calibration step for visual alignment.
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{robot-photo.jpeg}
+  \caption{Physical SO-101 setup with a wrist-mounted camera and the ball used for the tabletop demonstrations. Photograph from the final capstone presentation~\cite{slides}.}
+  \label{fig:arm}
+\end{figure}
+
+The midterm examined household manipulation at two levels~\cite{midterm}. On hardware, teleoperation produced demonstrations of putting a cube into a cup, folding clothes, and closing a toolbox. The cube dataset contained 102 episodes and 65,620 frames, with front and wrist RGB views alongside six-dimensional states and actions. The initial ACT run used the 100 episodes available at training time. At the end of the semester, the hardware work focused on immediate responses to a visible ball or hand. The planned household-task policy evaluations and the final interactive demonstrations call for different test protocols.
+
+The simulation work adapted the Xiaomi-Robotics-1 policy for RoboCasa365 and explored a training-free execution harness~\cite{midterm,originx}. The adaptation completed 2,500 author-run episodes, with 1,496 successes. A separate matched check against Action LoRA showed five wins, four losses, and 35 ties on 44 comparable cases. The training-free harness ran with two frozen policies, but three valid pilot pairs tied and four full-harness episodes logged no stage commits. The midterm identified target identity and stage verification as failure points. In the final physical prototype, each skill exposes a simpler target and outcome that can be observed directly during a short demonstration.
+
+PaTH-VLA was a second end-of-semester deliverable~\cite{pathvla}. It examined whether training-time supervision for subtask progress and the current target could help adapt pretrained vision-language-action policies for long-horizon tasks in RoboCasa365. The combined signal produced no consistent advantage across the tested policies. This report focuses on the physical SO-101 skills and summarizes PaTH-VLA as related simulation work.
+
+The final objectives were to maintain a standoff from a moving ball, align the jaws and hold the ball, map a hand pinch to a gripper command, and reach an aim point predicted from a slowly rolling ball. These objectives test progressively different dependencies on perception and control. Following uses continuous feedback. Grasping adds pose reuse and a discrete closure. Gesture control changes the perceptual target to a hand. Interception adds a deadline because the target can pass the reachable point before the arm gets there.
+
+\begin{figure*}[!t]
+  \centering
+  \PipelineDiagram
+  \caption{Shared perception and control loop. Each skill converts its observed features to joint targets and receives feedback on a subsequent frame. Ball models run on the laptop GPU. The hand landmark model runs on the CPU.}
+  \label{fig:pipeline}
+\end{figure*}
+
+\section{Methods}
+\subsection{Platform and perception}
+The setup shown in Fig.~\ref{fig:arm} used an SO-101 with printed links and six 12-V Feetech STS3215 servos. One IMX678 USB camera moved with the wrist, and a fixed icspring USB camera supplied a third-person view. An RTX 5090 Laptop GPU with 24~GB of memory hosted the perception models. The wrist view supports local alignment with the jaws, and the fixed view can see the rolling ball before it reaches the gripper's working area. In this report, the final demonstration camera timing refers to the interactive system. The 30-Hz dataset streams described at midterm were recorded in a different setup for demonstrations.
+
+Figure~\ref{fig:pipeline} shows the data flow. In ball-following mode, a text prompt lets OWLv2 propose the initial location of the ball~\cite{owl}. SAM~2 propagates the region across later frames~\cite{sam}. The tracker reduces the mask to a center and approximate radius for the controller, with periodic detector checks to reestablish the target. For the hand-based skill, a CPU-side MediaPipe landmark pipeline produces 21 landmarks~\cite{hands}. The active skill uses its target features to update the joint commands. A local service sends those commands to the servos. The next available observation closes the loop, so the skill can respond to residual error after the arm moves.
+
+The arm's position feedback and the camera update at different rates. New camera measurements describe the scene at exposure time, while joint feedback describes the mechanism on its own schedule. A joint command can therefore be timely relative to the last completed perception update yet late relative to the scene. This distinction is especially important for the interception skill, where the relevant quantity is the time until the ball arrives at the aim point.
+
+\subsection{Ball following and grasping}
+Following has two simultaneous objectives in the wrist view: keep the ball near the image target and maintain roughly 10~cm from the camera to the ball surface. The image center error indicates which way to steer. Under a small-angle camera model, the center range of a ball of radius $R$ is approximately $fR/r$, where $f$ is focal length in pixels and $r$ is apparent radius in pixels. The surface is closer by about one ball radius. This geometry explains why an increase in apparent size calls for backing away when the centering error is already small. A different ball diameter or a partial mask can change the range cue even when distance stays fixed.
+
+For grasping, the target is the image appearance of the ball when it is in front of the open jaws. The controller uses the observed displacement and size error to approach that appearance. During calibration, small individual joint nudges reveal which direction each joint moves the target in the image. These feature changes provide a local Jacobian $J$ with respect to joint position. In first order, the next feature error is approximately $e + J\Delta q$, where $e$ is the current error and $\Delta q$ is the commanded joint update. Reducing the residual with small updates keeps the approximation local to the approach pose. A change to the wrist mount or jaw setup can alter the image response and require a fresh calibration.
+
+When the residual error is small, the resulting pose can be saved. For a subsequent grasp, the arm replays this pose, checks the current camera observation, and corrects residual misalignment before a model-based advance of about 4~cm and jaw closure. Pose reuse gives the controller a repeatable approach point. The visual check addresses the remaining offset that can occur even with the same commanded pose. In the logged replays, jaw opening and motor load after lifting were checked along with the wrist image to verify whether the ball was retained.
+
+\begin{figure*}[!t]
+  \centering
+  \SkillDiagram
+  \caption{Control logic of the four skills. Each skill defines an observation and an action appropriate to its objective. The intercept path targets a predicted point rather than a position in the latest image.}
+  \label{fig:skills}
+\end{figure*}
+
+\subsection{Gesture and interception}
+Gesture mode maps a hand pinch to gripper closure. The separation estimate is the distance between the thumb tip and index fingertip in MediaPipe's three-dimensional hand landmarks. The gesture service filters low-confidence detections and requires temporal agreement before changing its state. The gripper closes below 35~mm and the reopening threshold is 55~mm. The gap between the thresholds avoids immediate reopening when a small change in the estimated finger positions moves the reading back over 35~mm. The hand can also serve as the following target at approximately 10~cm. Figure~\ref{fig:skills} shows how the gesture branch uses the same arm interface as the ball branches.
+
+In interception, the camera observes the ball rolling across the pad. In the wrist-camera implementation, an estimated camera pose and the apparent size and bearing of the ball provide a horizontal position in the robot base frame. The controller fits constant-velocity models $x(t)=x_0+v_xt$ and $y(t)=y_0+v_yt$ to recent positions. It looks along the predicted path for a reachable point where estimated arm arrival precedes ball arrival. The base then turns toward this point and the gripper is lowered into the path. The code also provides a fixed-camera mode with an image-to-plane homography. The available interception log is from wrist-camera mode. The short-horizon linear fit assumes a roughly straight roll at approximately constant speed.
+
+\subsection{Evaluation and reporting}
+The final presentation records bench demonstrations on the physical arm~\cite{slides}. Because the four behaviors have different outputs, each is reported with its own measure. Following uses approximate standoff. Grasping counts held grasps over pose replays. Gesture reports the range of model-estimated fingertip gaps. Interception counts trials in which the arm reached the predicted aim point. The range and distance are descriptive measurements. The grasp and aim-point counts retain their original denominators.
+
+The recorded quantities test different parts of the system. Aim-point attainment reflects the ability to predict and move to a location, while stopping the ball additionally depends on contact and timing. Finger-gap readings describe the perception and decision signal, while a gesture classifier evaluation would also require open-hand cases and an independent ground-truth label. These distinctions determine which conclusions can be drawn from the demonstrations.
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=0.68\textwidth]{robot-results.png}
+  \caption{Representative camera frames from the final presentation~\cite{slides}. Top left, the operator presents the ball during following. Top right, the gripper holds the ball. Bottom left, fingertip landmarks during a pinch. Bottom right, the gripper beside the ball during interception.}
+  \label{fig:demos}
+\end{figure*}
+
+\section{Results}
+\begin{table}[!t]
+  \caption{Final Physical SO-101 Demonstration Results}
+  \label{tab:results}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lp{0.41\columnwidth}l@{}}
+    \toprule
+    Skill & Reported measure & Result \\
+    \midrule
+    Follow & Approximate ball standoff & 10~cm \\
+    Grasp & Replays that held the ball & 4/4 \\
+    Gesture & Estimated fingertip gap & 4--34~mm \\
+    Intercept & Predicted aim points reached & 8/10 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:results} summarizes the four outcomes and Fig.~\ref{fig:demos} shows representative camera frames. During following, the arm maintained approximately 10~cm of standoff. This shows that target centering and range cues could drive a coordinated response on the physical mechanism. Comparing control settings and estimating repeatability will require trial distributions for distance and centering error.
+
+All four reported grasp replays held the ball. Logs from four November 29 replays record successful retention after lifting, with 15.3, 14.4, 13.4, and 13.4~s elapsed from ball observation to lift. The scope of this timing includes more than perception or closure. A four-trial count leaves substantial uncertainty about the grasp rate under changed placement, lighting, or ball geometry. A comparison with replay alone would isolate the contribution of visual correction.
+
+The estimated fingertip gaps on the gesture examples fell between 4 and 34~mm, within the 35-mm pinch threshold. This establishes that the measured examples reached the closure condition. It gives no estimate of missed pinches or unwanted closure when the hand is open. The 34-mm reading is only 1~mm below the threshold, making repeatability near that decision point an important test case.
+
+The final results slide reports eight of ten predicted interception aim points reached. The speaker notes give a separate count of three of four base targets reached. The available wrist log records predicted points without a trial-by-trial end label, so overlap between these counts cannot be determined. Table~\ref{tab:results} uses the visible final results slide count. Both figures describe placement of the arm or base. Counting actual ball stops would require a separate trial outcome. The observed slow-roll behavior is consistent with the reported response delay of about 0.2~s from ball motion to arm movement.
+
+\begin{figure}[!t]
+  \centering
+  \begin{tikzpicture}[x=0.034cm,y=0.51cm, font=\footnotesize]
+    \draw[gray] (0,-0.15) -- (200,-0.15);
+    \foreach \x in {0,50,100,150,200} {
+      \draw[gray] (\x,-0.15) -- (\x,-0.26) node[below,text=black] {\x};
+    }
+    \node[below] at (100,-0.67) {Reported interval (ms)};
+    \fill[black!38] (0,0.35) rectangle (200,0.66);
+    \node[anchor=south west,inner sep=0pt] at (0,0.72) {Ball motion to arm response $\approx$200};
+    \fill[black!38] (0,1.3) rectangle (50,1.61);
+    \node[anchor=south west,inner sep=0pt] at (0,1.67) {One detection $\approx$50};
+    \fill[black!38] (0,2.25) rectangle (67,2.56);
+    \node[anchor=south west,inner sep=0pt] at (0,2.62) {Camera frame period $\approx$67};
+    \fill[black!38] (0,3.2) rectangle (33,3.51);
+    \node[anchor=south west,inner sep=0pt] at (0,3.57) {Servo feedback period $\approx$33};
+  \end{tikzpicture}
+  \caption{Timing figures from the final demonstration. Frame and feedback periods are reciprocals of 15 fps and 30~Hz. The bars describe distinct, partly overlapping processes. The end-to-end delay is approximate.}
+  \label{fig:timing}
+\end{figure}
+
+\section{Discussion}
+\subsection{Timing and mechanical limits}
+The observed performance depends on both the perception loop and the mechanism. Figure~\ref{fig:timing} shows the relevant time scales. At roughly 15 frames/s, successive camera frames arrive about 67~ms apart. A detection takes about 50~ms on the laptop GPU. The servos provide feedback at about 30~Hz, while their mechanical response depends on load and pose. These numbers describe overlapping parts of the loop. The reported end-to-end response of about 0.2~s is the more relevant quantity for a rolling target.
+
+At 0.15~m/s, a ball travels about 3~cm during 0.2~s. This calculation describes the distance consumed by the measured response delay. Any additional time to reach the point or lower the gripper consumes more. The 0.15~m/s figure should therefore be treated as an approximate slow-roll operating point for the setup. A speed limit over different starting points would require measured time to contact, travel distances, and trial-level outcomes.
+
+The printed mount and links also flex. The presentation reports 20--30 pixels of image wobble. A wrist camera attached to a moving or flexible structure sees both target movement and apparent movement of the camera itself. When the control law reacts to small image errors, both sources can affect the next joint command. These effects should be measured with a stationary target as well as with moving targets. A stiffer mount and shorter exposure-to-command time address different parts of the problem.
+
+Hardware dynamics impose a second deadline after the first response. The base has to rotate, the links have to position the wrist, and the gripper must descend far enough to obstruct the path. Reducing detection latency brings the first command forward, but those motions still take time and depend on the starting configuration. A target close to the arm could be more difficult than a farther target if reaching it needs a larger change in shoulder or elbow position. Instrumenting the commanded and observed joint trajectories would show where the arm spends the available lead time, including any delay from load and mechanical compliance.
+
+\subsection{Interpretation and next tests}
+The four skills demonstrate that one low-cost platform can link different visual signals to joint actuation. Small task-specific rules made it possible to inspect the perception target and the intended action during a demonstration. They also specify where the system is limited. Apparent size depends on the ball, fingertip separation depends on the hand estimate, and the line fit depends on a short interval of predictable roll. Validation should vary each of those assumptions deliberately.
+
+For following, a useful next measure is standoff error and centering error on consistent slow and fast trajectories. For grasping, fixed starting locations and repeated trials would allow comparison of replay alone with replay plus correction, while independently logging detection, alignment and hold outcomes. For gestures, recording open-hand and pinch examples around the threshold would characterize false and missed closures. For interception, the initial position and speed can be varied while separately recording detection, aim-point error, arrival time and actual stops. This would show whether a failed stop originates in prediction, movement timing, or ball contact.
+
+An instrumentation pass would timestamp frame capture, perception output, command issue and the first measured joint movement. Faster acquisition or lower inference latency could then be evaluated against the same physical endpoint. Repeating the test before and after stiffening the mount would separate a mechanical improvement from a speed improvement. The original household tasks remain a separate evaluation question. Bringing the resulting perception and timing measurements into those longer tasks would connect this prototype to the broader manipulation goals documented at midterm.
+
+A repeatable interception protocol should identify each physical roll from release to final outcome, including cases where the tracker never supplies a valid prediction. Synchronizing the fixed camera with the controller log would make it possible to score the arrival time and actual stop independently of the controller's estimated target. Recording both metrics on the same trial would resolve the ambiguity in the current evidence. Testing a small range of start positions and roll speeds with the same ball and pad first would keep interpretation focused on timing and reachability before adding variation in objects or lighting.
+
+\newpage
+\section*{Acknowledgements}
+I thank the ELEC 594 instructors for their feedback during the semester and my collaborators on OriginX and PaTH-VLA~\cite{originx,pathvla}. OpenAI Codex assisted with drafting, figure preparation, and LaTeX formatting for this report.
+
+\section*{CRediT Author Statement}
+\textbf{Qinzhen Ma:} Conceptualization, Methodology, Software, Investigation, Data curation, Formal analysis, and Visualization.
+
+\begin{thebibliography}{10}
+\bibitem{so101}
+The Robot Studio and Hugging Face, ``Standard Open Arm 100 and SO-101.'' [Online]. Available: \url{https://github.com/TheRobotStudio/SO-ARM100}
+
+\bibitem{act}
+T.~Z. Zhao, V. Kumar, S. Levine, and C. Finn, ``Learning fine-grained bimanual manipulation with low-cost hardware,'' in \emph{Proc. Robotics: Science and Systems}, 2023, doi: 10.15607/RSS.2023.XIX.016.
+
+\bibitem{servo}
+F. Chaumette and S. Hutchinson, ``Visual servo control. I. Basic approaches,'' \emph{IEEE Robot. Autom. Mag.}, vol.~13, no.~4, pp. 82--90, 2006, doi: 10.1109/MRA.2006.250573.
+
+\bibitem{owl}
+M. Minderer, A. Gritsenko, and N. Houlsby, ``Scaling open-vocabulary object detection,'' in \emph{Advances in Neural Information Processing Systems}, vol.~36, 2023.
+
+\bibitem{sam}
+N. Ravi \emph{et al.}, ``SAM 2: Segment anything in images and videos,'' in \emph{Proc. Int. Conf. Learning Representations}, 2025.
+
+\bibitem{hands}
+F. Zhang \emph{et al.}, ``MediaPipe Hands: On-device real-time hand tracking,'' arXiv:2006.10214, 2020.
+
+\bibitem{slides}
+Q. Ma, ``From vision to action: Four interactive skills on a physical SO-101 arm,'' ELEC 594 Capstone final presentation, Rice University, Nov. 30, 2026.
+
+\bibitem{midterm}
+Q. Ma, ``Robot learning for household tasks: SO101 demonstrations, OriginX adaptation, and training-free execution,'' ELEC 594 Capstone midterm report, Rice University, Oct. 23, 2026.
+
+\bibitem{originx}
+Q. Ma, H. Yang, J. Wu, S. Tang, and G. Dai, ``OriginX: Continuous conditioning of a frozen robot policy for RoboCasa365,'' technical report, 2026. [Online]. Available: \url{https://github.com/Quinn-Ma/OriginX}
+
+\bibitem{pathvla}
+Q. Ma, H. Yang, C. Lu, and X. Xu, ``PaTH-VLA: Progress-and-target context for long-horizon robot policy adaptation,'' research preprint, Nov. 2026. [Online]. Available: \url{https://robocasa.originxairobotics.com/path-vla/}
+
+\end{thebibliography}
+\end{document}

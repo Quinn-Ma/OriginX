@@ -1,0 +1,102 @@
+% Vector diagrams for the two full-width figures. The report loads TikZ.
+\definecolor{projectink}{HTML}{202B32}
+\definecolor{projectline}{HTML}{566A74}
+\definecolor{projectsensor}{HTML}{EAF0F4}
+\definecolor{projectprocess}{HTML}{F9FAFA}
+\definecolor{projectaction}{HTML}{DFEBE3}
+
+\newcommand{\PipelineDiagram}{%
+  \begin{tikzpicture}[
+    x=1cm, y=1cm,
+    font=\sffamily\fontsize{8.5}{10}\selectfont,
+    stage/.style={
+      rectangle, rounded corners=2pt, draw=projectline, line width=0.55pt,
+      text=projectink, align=center, minimum height=2.11cm,
+      inner xsep=0.10cm, inner ysep=0.12cm, outer sep=0pt
+    },
+    flow/.style={->, >=latex, draw=projectline, line width=0.70pt,
+      shorten <=1pt, shorten >=1pt},
+    note/.style={text=projectink, font=\sffamily\fontsize{8}{9}\selectfont}
+  ]
+    \node[stage, fill=projectsensor, text width=2.66cm] (camera) at (1.43,2.14)
+      {\textbf{Camera input}\\[2pt] Wrist and fixed views};
+    \node[stage, fill=projectprocess, text width=3.76cm] (perception) at (5.32,2.14)
+      {\textbf{Perception}\\[2pt] OWLv2 initializes tracking\\
+       SAM 2 tracks the ball\\ MediaPipe finds hand landmarks};
+    \node[stage, fill=projectprocess, text width=3.78cm] (skill) at (9.80,2.14)
+      {\textbf{Active skill}\\[2pt] Computes joint targets};
+    \node[stage, fill=projectaction, text width=5.08cm] (robot) at (14.91,2.14)
+      {\textbf{Robot execution}\\[2pt] Local service forwards joint targets\\
+       SO-101 servos execute motion};
+
+    \draw[flow] (camera.east) -- (perception.west);
+    \draw[flow] (perception.east) -- (skill.west);
+    \draw[flow] (skill.east) -- (robot.west);
+    \draw[flow, rounded corners=2pt]
+      (robot.south) -- (14.91,0.26) -- (1.43,0.26) -- (camera.south);
+    \node[note, anchor=south] at (8.17,0.29) {Camera observes resulting motion};
+    \node[note, anchor=south] at (5.32,3.28)
+      {One sample per frame \quad\textbullet\quad GPU models run sequentially};
+  \end{tikzpicture}%
+}
+
+\newcommand{\SkillDiagram}{%
+  \begin{tikzpicture}[
+    x=1cm, y=1cm,
+    font=\sffamily\fontsize{8.5}{9.6}\selectfont,
+    skill name/.style={anchor=west, text=projectink, inner sep=0pt},
+    skill step/.style={
+      rectangle, rounded corners=2pt, draw=projectline, line width=0.55pt,
+      fill=projectprocess, text=projectink, align=center, minimum height=0.77cm,
+      inner xsep=0.09cm, inner ysep=0.05cm, outer sep=0pt
+    },
+    two columns/.style={text width=7.17cm},
+    three columns/.style={text width=4.57cm},
+    four columns/.style={text width=3.27cm},
+    observation/.style={fill=projectsensor},
+    action/.style={fill=projectaction},
+    flow/.style={->, >=latex, draw=projectline, line width=0.70pt,
+      shorten <=1pt, shorten >=1pt}
+  ]
+    \node[skill name] at (0,3.25) {\textbf{Follow}};
+    \node[skill step, two columns, observation] (followInput) at (5.875,3.25)
+      {Ball position and apparent size};
+    \node[skill step, two columns, action] (followAction) at (13.90,3.25)
+      {Center the ball in view and maintain about 10 cm};
+    \draw[flow] (followInput.east) -- (followAction.west);
+
+    \node[skill name] at (0,2.22) {\textbf{Grasp}};
+    \node[skill step, three columns, observation] (graspInput) at (4.575,2.22)
+      {Calibrate motion with small joint nudges};
+    \node[skill step, three columns] (graspUpdate) at (9.875,2.22)
+      {Replay the motion and correct alignment};
+    \node[skill step, three columns, action] (graspAction) at (15.20,2.22)
+      {Advance about 4 cm and close the gripper};
+    \draw[flow] (graspInput.east) -- (graspUpdate.west);
+    \draw[flow] (graspUpdate.east) -- (graspAction.west);
+
+    \node[skill name] at (0,1.19) {\textbf{Gesture}};
+    \node[skill step, three columns, observation] (gestureInput) at (4.575,1.19)
+      {MediaPipe detects 21 hand landmarks};
+    \node[skill step, three columns] (gestureUpdate) at (9.875,1.19)
+      {Thumb--index gap falls below 35 mm};
+    \node[skill step, three columns, action] (gestureAction) at (15.20,1.19)
+      {Close the gripper};
+    \draw[flow] (gestureInput.east) -- (gestureUpdate.west);
+    \draw[flow] (gestureUpdate.east) -- (gestureAction.west);
+
+    \node[skill name] at (0,0.16) {\textbf{Intercept}};
+    \node[skill step, four columns, observation] (ballInput) at (3.925,0.16)
+      {Track the rolling ball};
+    \node[skill step, four columns] (ballFit) at (7.90,0.16)
+      {Fit a line to ball positions};
+    \node[skill step, four columns] (ballPredict) at (11.875,0.16)
+      {Predict the intercept point};
+    \node[skill step, four columns, action] (ballAction) at (15.85,0.16)
+      {Move the base and drop the gripper};
+    \draw[flow] (ballInput.east) -- (ballFit.west);
+    \draw[flow] (ballFit.east) -- (ballPredict.west);
+    \draw[flow] (ballPredict.east) -- (ballAction.west);
+  \end{tikzpicture}%
+}
+
